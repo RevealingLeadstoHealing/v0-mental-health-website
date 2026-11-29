@@ -24,7 +24,7 @@ export async function GET() {
     version: "2f73fef+contact-fix-2",
     runtimeCredentialsConfigured: hasAwsRuntimeCredentials(),
     region: rlthAwsFoundation.region,
-    turnstileConfigured: turnstileConfigured(),
+    turnstileConfigured: await turnstileConfigured(),
   });
 }
 
@@ -166,7 +166,7 @@ export async function POST(request: NextRequest) {
 
     // Missing or invalid configuration must never bypass verification.
     if (!turnstileToken || !await verifyTurnstileToken(turnstileToken, process.env.TURNSTILE_SECRET_KEY || "")) {
-      if (!turnstileConfigured()) console.error("Contact form Turnstile is not configured");
+      if (!(await turnstileConfigured())) console.error("Contact form Turnstile is not configured");
       return error();
     }
 
