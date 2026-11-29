@@ -197,7 +197,15 @@ export function turnstileSecret(): string {
 
 // Amplify app d1mwc7x488m8xn and its SSM parameters live in us-east-1,
 // even though this app's data region defaults to us-east-2 in .env.production.
-const TURNSTILE_SSM_PARAMETER = "/amplify/d1mwc7x488m8xn/main/TURNSTILE_SECRET_KEY";
+// The secret was created in Amplify Console Secret management with scope
+// "All branches", so per AWS docs it lives under the shared path
+// /amplify/shared/<app-id>/<secret-key>, not the branch path — but the
+// branch path is tried first, the same branch-then-shared order Amplify's
+// own secret() shim uses, in case a branch-scoped secret exists instead.
+const TURNSTILE_SSM_PARAMETERS = [
+  "/amplify/d1mwc7x488m8xn/main/TURNSTILE_SECRET_KEY",
+  "/amplify/shared/d1mwc7x488m8xn/TURNSTILE_SECRET_KEY",
+];
 const TURNSTILE_SSM_REGION = process.env.TURNSTILE_SSM_REGION?.trim() || "us-east-1";
 const SSM_FETCH_TIMEOUT_MS = 5_000;
 const SSM_FAILURE_CACHE_MS = 60_000;
@@ -233,14 +241,33 @@ async function fetchTurnstileSecretFromSsm(): Promise<string> {
     try {
       const { SSMClient, GetParameterCommand } = await import("@aws-sdk/client-ssm");
       const client = new SSMClient({ region: TURNSTILE_SSM_REGION, maxAttempts: 1 });
-      const response = await client.send(
-        new GetParameterCommand({ Name: TURNSTILE_SSM_PARAMETER, WithDecryption: true }),
-        { abortSignal: AbortSignal.timeout(SSM_FETCH_TIMEOUT_MS) },
-      );
-      const value = response.Parameter?.Value?.trim() ?? "";
-      if (value) ssmSecretCache = value;
-      else ssmSecretFailureUntil = Date.now() + SSM_FAILURE_CACHE_MS;
-      return value;
+      // Try the branch path first, then the shared (All branches) path.
+      // A missing parameter on the first path is not a failure — move on
+      // to the next path. Only fail (and cache the failure) when no path
+      // returned a value.
+      for (const parameterName of TURNSTILE_SSM_PARAMETERS) {
+        try {
+          const response = await client.send(
+            new GetParameterCommand({ Name: parameterName, WithDecryption: true }),
+            { abortSignal: AbortSignal.timeout(SSM_FETCH_TIMEOUT_MS) },
+          );
+          const value = response.Parameter?.Value?.trim() ?? "";
+          if (value) {
+            ssmSecretCache = value;
+            return value;
+          }
+        } catch (error) {
+          // Log only the error name and the parameter name — never the
+          // secret or the parameter value.
+          console.error(
+            "Contact form Turnstile secret fetch from SSM failed",
+            parameterName,
+            error instanceof Error ? error.name : "unknown error",
+          );
+        }
+      }
+      ssmSecretFailureUntil = Date.now() + SSM_FAILURE_CACHE_MS;
+      return "";
     } catch (error) {
       // Fail closed: no secret, never a crash, never a partial value.
       // Log only the error name — never the secret or the parameter value.
