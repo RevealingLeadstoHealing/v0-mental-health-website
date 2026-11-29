@@ -170,6 +170,14 @@ export function clientIpFromHeaders(headers: {
 // SSR server process at request time (only .env.production is), so fall
 // back to process.env.secrets when TURNSTILE_SECRET_KEY is empty. The
 // secret is never written to .env.production or a NEXT_PUBLIC_ variable.
+//
+// Runtime fetch (2026-11-28): process.env.secrets is populated only in
+// the build container, never in the SSR server process — Deployment 7
+// proved it (SSM setup clean in the build log, live GET still false).
+// So, as a third fallback, fetch the secret at request time from SSM
+// Parameter Store using the SSR compute role's credentials (the AWS SDK
+// default credential chain). That is the only path that reaches the
+// running server without baking the secret into .env.production.
 export function turnstileSecret(): string {
   const direct = process.env.TURNSTILE_SECRET_KEY?.trim();
   if (direct) return direct;
@@ -187,19 +195,96 @@ export function turnstileSecret(): string {
   return "";
 }
 
-export function turnstileConfigured(): boolean {
-  return Boolean(turnstileSecret());
+// Amplify app d1mwc7x488m8xn and its SSM parameters live in us-east-1,
+// even though this app's data region defaults to us-east-2 in .env.production.
+const TURNSTILE_SSM_PARAMETER = "/amplify/d1mwc7x488m8xn/main/TURNSTILE_SECRET_KEY";
+const TURNSTILE_SSM_REGION = process.env.TURNSTILE_SSM_REGION?.trim() || "us-east-1";
+const SSM_FETCH_TIMEOUT_MS = 5_000;
+const SSM_FAILURE_CACHE_MS = 60_000;
+
+let ssmSecretCache: string | null = null;
+let ssmSecretFailureUntil = 0;
+let ssmSecretInFlight: Promise<string> | null = null;
+
+function ssmFetchIsPossible(): boolean {
+  // Only attempt an SSM fetch when AWS credentials could plausibly be
+  // available to the SDK default credential chain: env credentials, a
+  // Lambda runtime (Amplify SSR compute), or a container credentials
+  // endpoint. Without any of these the SDK would burn the timeout
+  // probing the instance metadata service on every call — in tests and
+  // local dev there is nothing to fetch.
+  return Boolean(
+    process.env.AWS_ACCESS_KEY_ID ||
+      process.env.AWS_ROLE_ARN ||
+      process.env.AWS_WEB_IDENTITY_TOKEN_FILE ||
+      process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ||
+      process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.AWS_EXECUTION_ENV,
+  );
+}
+
+async function fetchTurnstileSecretFromSsm(): Promise<string> {
+  if (ssmSecretCache !== null) return ssmSecretCache;
+  if (Date.now() < ssmSecretFailureUntil) return "";
+  if (ssmSecretInFlight) return ssmSecretInFlight;
+  ssmSecretInFlight = (async (): Promise<string> => {
+    if (!ssmFetchIsPossible()) return "";
+    try {
+      const { SSMClient, GetParameterCommand } = await import("@aws-sdk/client-ssm");
+      const client = new SSMClient({ region: TURNSTILE_SSM_REGION, maxAttempts: 1 });
+      const response = await client.send(
+        new GetParameterCommand({ Name: TURNSTILE_SSM_PARAMETER, WithDecryption: true }),
+        { abortSignal: AbortSignal.timeout(SSM_FETCH_TIMEOUT_MS) },
+      );
+      const value = response.Parameter?.Value?.trim() ?? "";
+      if (value) ssmSecretCache = value;
+      else ssmSecretFailureUntil = Date.now() + SSM_FAILURE_CACHE_MS;
+      return value;
+    } catch (error) {
+      // Fail closed: no secret, never a crash, never a partial value.
+      // Log only the error name — never the secret or the parameter value.
+      console.error(
+        "Contact form Turnstile secret fetch from SSM failed",
+        error instanceof Error ? error.name : "unknown error",
+      );
+      ssmSecretFailureUntil = Date.now() + SSM_FAILURE_CACHE_MS;
+      return "";
+    } finally {
+      ssmSecretInFlight = null;
+    }
+  })();
+  return ssmSecretInFlight;
+}
+
+/** For tests only: clear the in-memory SSM secret cache. */
+export function clearTurnstileSsmCacheForTests(): void {
+  ssmSecretCache = null;
+  ssmSecretFailureUntil = 0;
+  ssmSecretInFlight = null;
+}
+
+/** Resolve the Turnstile secret, in order: direct env var, process.env.secrets, runtime SSM fetch. */
+export async function getTurnstileSecret(): Promise<string> {
+  const sync = turnstileSecret();
+  if (sync) return sync;
+  return fetchTurnstileSecretFromSsm();
+}
+
+export async function turnstileConfigured(): Promise<boolean> {
+  return Boolean(await getTurnstileSecret());
 }
 
 export async function verifyTurnstileToken(
   token: string,
-  secret = turnstileSecret(),
+  secret = "",
 ): Promise<boolean> {
   if (!token || token.length > 2048) return false;
   // The contact route passes process.env.TURNSTILE_SECRET_KEY || "" as an
   // explicit argument, so an empty string here must also fall back to
-  // process.env.secrets instead of using the default parameter.
-  const effectiveSecret = secret?.trim() ? secret.trim() : turnstileSecret();
+  // the secret lookup (env, process.env.secrets, runtime SSM) instead
+  // of using the default parameter.
+  const effectiveSecret = secret?.trim() ? secret.trim() : await getTurnstileSecret();
   try {
     if (!effectiveSecret) {
       console.error("Contact form Turnstile secret is not configured");

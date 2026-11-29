@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   clearRateLimitState,
+  clearTurnstileSsmCacheForTests,
+  getTurnstileSecret,
   isRateLimited,
   readContactForm,
   sanitizeText,
@@ -67,18 +69,49 @@ test("rate limiting allows 5 submissions per hour per IP, then blocks", () => {
 });
 
 test("Turnstile rejects tokens when no secret is configured", async () => {
-  assert.equal(turnstileConfigured(), false);
+  const previousSecret = process.env.TURNSTILE_SECRET_KEY;
+  const previousSecrets = process.env.secrets;
+  delete process.env.TURNSTILE_SECRET_KEY;
+  delete process.env.secrets;
+  clearTurnstileSsmCacheForTests();
+  // No AWS credentials in the test environment, so the runtime SSM fetch
+  // is skipped — this must return false, not hang.
+  assert.equal(await turnstileConfigured(), false);
   assert.equal(await verifyTurnstileToken("any-token", ""), false);
+  if (previousSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY;
+  else process.env.TURNSTILE_SECRET_KEY = previousSecret;
+  if (previousSecrets === undefined) delete process.env.secrets;
+  else process.env.secrets = previousSecrets;
 });
 
-test("Turnstile reads the secret directly from Amplify environment variables", () => {
+test("Turnstile reads the secret directly from Amplify environment variables", async () => {
   const previous = process.env.TURNSTILE_SECRET_KEY;
+  const previousSecrets = process.env.secrets;
+  delete process.env.secrets;
   process.env.TURNSTILE_SECRET_KEY = "direct-amplify-secret";
-  assert.equal(turnstileConfigured(), true);
+  assert.equal(await turnstileConfigured(), true);
+  assert.equal(await getTurnstileSecret(), "direct-amplify-secret");
   process.env.TURNSTILE_SECRET_KEY = "   ";
-  assert.equal(turnstileConfigured(), false);
+  assert.equal(await turnstileConfigured(), false);
   if (previous === undefined) delete process.env.TURNSTILE_SECRET_KEY;
   else process.env.TURNSTILE_SECRET_KEY = previous;
+  if (previousSecrets === undefined) delete process.env.secrets;
+  else process.env.secrets = previousSecrets;
+});
+
+test("Turnstile reads the secret from process.env.secrets (Amplify Gen1 JSON)", async () => {
+  const previous = process.env.TURNSTILE_SECRET_KEY;
+  const previousSecrets = process.env.secrets;
+  delete process.env.TURNSTILE_SECRET_KEY;
+  process.env.secrets = JSON.stringify({ TURNSTILE_SECRET_KEY: "secrets-json-secret" });
+  assert.equal(await turnstileConfigured(), true);
+  assert.equal(await getTurnstileSecret(), "secrets-json-secret");
+  process.env.secrets = "not-json";
+  assert.equal(await turnstileConfigured(), false);
+  if (previous === undefined) delete process.env.TURNSTILE_SECRET_KEY;
+  else process.env.TURNSTILE_SECRET_KEY = previous;
+  if (previousSecrets === undefined) delete process.env.secrets;
+  else process.env.secrets = previousSecrets;
 });
 
 test("Turnstile accepts only successful Cloudflare verification", async (t) => {
