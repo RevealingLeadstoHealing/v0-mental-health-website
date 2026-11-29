@@ -9,10 +9,6 @@ export default function Home() {
     <>
       <SiteHeader />
 
-      <div className="home-logo-hero">
-        <img src="/rlth-logo.png" alt="Revealing Leads to Healing Wellness Services, LLC" />
-      </div>
-
       <section className="section-shell intro">
         <h1>Your Path to Wellness Starts Here</h1>
         <p>
