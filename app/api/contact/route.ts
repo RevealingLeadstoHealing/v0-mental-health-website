@@ -116,7 +116,14 @@ async function recordConsultationAlert({ name, email, phone, message }: { name: 
 
 export async function POST(request: NextRequest) {
   const origin = request.nextUrl.origin;
-  const error = () => NextResponse.redirect(new URL("/contact?error=1", origin), { status: 303 });
+  // Carry a validation failure through the redirect so the contact page
+  // can show a specific notice (e.g. ?error=message) instead of the generic
+  // one. Only known field names are carried through; everything else stays
+  // the generic ?error=1 so an attacker cannot inject arbitrary text.
+  const error = (field?: string) => {
+    const safeField = field && ["name", "email", "phone", "message"].includes(field) ? field : "1";
+    return NextResponse.redirect(new URL(`/contact?error=${safeField}`, origin), { status: 303 });
+  };
   const startedAt = Date.now();
   console.log("contact POST start", { ip: clientIpFromHeaders(request.headers) });
 
@@ -160,7 +167,7 @@ export async function POST(request: NextRequest) {
     // 3. Strict server-side validation + sanitization (email format, field
     // lengths, HTML/control characters stripped). Never trust the browser.
     if (!validation.ok) {
-      return error();
+      return error(validation.errors[0]);
     }
     const clean = validation.sanitized;
 
