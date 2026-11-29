@@ -162,17 +162,46 @@ export function clientIpFromHeaders(headers: {
   return headers.get("x-real-ip")?.trim() || "unknown";
 }
 
+// --- Cloudflare Turnstile --------------------------------------------------
+// Amplify delivers environment secrets (created in the Amplify console) as
+// a JSON string in process.env.secrets (Gen1 behaviour), e.g.
+// {"TURNSTILE_SECRET_KEY":"0x4AAAA..."}. The plain Amplify environment
+// variable reaches the build container but is NOT injected into this app's
+// SSR server process at request time (only .env.production is), so fall
+// back to process.env.secrets when TURNSTILE_SECRET_KEY is empty. The
+// secret is never written to .env.production or a NEXT_PUBLIC_ variable.
+export function turnstileSecret(): string {
+  const direct = process.env.TURNSTILE_SECRET_KEY?.trim();
+  if (direct) return direct;
+  const secretsJson = process.env.secrets?.trim();
+  if (!secretsJson) return "";
+  try {
+    const parsed: unknown = JSON.parse(secretsJson);
+    if (parsed && typeof parsed === "object") {
+      const value = (parsed as Record<string, unknown>).TURNSTILE_SECRET_KEY;
+      return typeof value === "string" ? value.trim() : "";
+    }
+  } catch {
+    // Malformed process.env.secrets: treat as no secret rather than crash.
+  }
+  return "";
+}
+
 export function turnstileConfigured(): boolean {
-  return Boolean(process.env.TURNSTILE_SECRET_KEY?.trim());
+  return Boolean(turnstileSecret());
 }
 
 export async function verifyTurnstileToken(
   token: string,
-  secret = process.env.TURNSTILE_SECRET_KEY || "",
+  secret = turnstileSecret(),
 ): Promise<boolean> {
   if (!token || token.length > 2048) return false;
+  // The contact route passes process.env.TURNSTILE_SECRET_KEY || "" as an
+  // explicit argument, so an empty string here must also fall back to
+  // process.env.secrets instead of using the default parameter.
+  const effectiveSecret = secret?.trim() ? secret.trim() : turnstileSecret();
   try {
-    if (!secret) {
+    if (!effectiveSecret) {
       console.error("Contact form Turnstile secret is not configured");
       return false;
     }
@@ -181,7 +210,7 @@ export async function verifyTurnstileToken(
       {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ secret, response: token }),
+        body: new URLSearchParams({ secret: effectiveSecret, response: token }),
         signal: AbortSignal.timeout(10_000),
       },
     );
