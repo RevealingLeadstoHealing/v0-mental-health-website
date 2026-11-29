@@ -41,7 +41,11 @@ export default async function Contact({ searchParams }: { searchParams?: Promise
             <p className="notice">Thank you &mdash; your message has been sent. We&rsquo;ll be in touch within 24&ndash;48 business hours.</p>
           ) : null}
           {params?.error ? (
-            <p className="notice">Something went wrong sending your message. Please try again or call the office directly.</p>
+            <p className="notice">
+              {params.error === "message"
+                ? "Your message needs at least 10 characters. Please add a little more detail and try again."
+                : "Something went wrong sending your message. Please try again or call the office directly."}
+            </p>
           ) : null}
           <form method="POST" action="/api/contact">
             <p>
@@ -59,7 +63,7 @@ export default async function Contact({ searchParams }: { searchParams?: Promise
             <p>
               <label>
                 Message *<br />
-                <textarea name="message" required rows={5} maxLength={5000} style={fieldStyle} />
+                <textarea name="message" required rows={5} minLength={10} maxLength={5000} style={fieldStyle} />
               </label>
             </p>
             <p>
